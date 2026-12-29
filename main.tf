@@ -1,11 +1,6 @@
-# Configuracion del proveedor de AWS
 provider "aws" {
   region = var.region
 }
-
-# ==============================================================================
-# 1. SECURITY GROUPS INDEPENDIENTES (ELB, EC2, RDS)
-# ==============================================================================
 
 resource "aws_security_group" "mi-sg-elb" {
   name        = "mi-security-group-terraform-elb-kp"
@@ -37,7 +32,6 @@ resource "aws_security_group" "mi-sg-rds" {
   }
 }
 
-# --- Reglas de ENTRADA - SG ELB ---
 resource "aws_vpc_security_group_ingress_rule" "entrada_http_elb" {
   security_group_id = aws_security_group.mi-sg-elb.id
   ip_protocol       = "tcp"
@@ -46,7 +40,6 @@ resource "aws_vpc_security_group_ingress_rule" "entrada_http_elb" {
   cidr_ipv4         = "0.0.0.0/0"
 }
 
-# --- Reglas de SALIDA - SG ELB ---
 resource "aws_vpc_security_group_egress_rule" "salida_elb_a_ec2" {
   security_group_id            = aws_security_group.mi-sg-elb.id
   ip_protocol                  = "tcp"
@@ -55,7 +48,6 @@ resource "aws_vpc_security_group_egress_rule" "salida_elb_a_ec2" {
   referenced_security_group_id = aws_security_group.mi-sg-ec2.id
 }
 
-# --- Reglas de ENTRADA - SG EC2 ---
 resource "aws_vpc_security_group_ingress_rule" "entrada_api_desde_elb" {
   security_group_id            = aws_security_group.mi-sg-ec2.id
   ip_protocol                  = "tcp"
@@ -72,7 +64,6 @@ resource "aws_vpc_security_group_ingress_rule" "entrada_ssh_ec2" {
   cidr_ipv4         = var.ip_autorizada_ssh
 }
 
-# --- Reglas de SALIDA - SG EC2 ---
 resource "aws_vpc_security_group_egress_rule" "salida_ec2_a_rds" {
   security_group_id            = aws_security_group.mi-sg-ec2.id
   ip_protocol                  = "tcp"
@@ -87,7 +78,6 @@ resource "aws_vpc_security_group_egress_rule" "salida_internet_ec2" {
   cidr_ipv4         = "0.0.0.0/0"
 }
 
-# --- Reglas de ENTRADA - SG RDS ---
 resource "aws_vpc_security_group_ingress_rule" "entrada_postgres_desde_ec2" {
   security_group_id            = aws_security_group.mi-sg-rds.id
   ip_protocol                  = "tcp"
@@ -95,11 +85,6 @@ resource "aws_vpc_security_group_ingress_rule" "entrada_postgres_desde_ec2" {
   to_port                      = 5432
   referenced_security_group_id = aws_security_group.mi-sg-ec2.id
 }
-# Salida SG RDS: No se requiere reglas de salida
-
-# ==============================================================================
-# 2. BASE DE DATOS AMAZON RDS POSTGRESQL (Single-AZ, Privada, Sin Cluster)
-# ==============================================================================
 
 resource "aws_db_subnet_group" "mi-db-subnet-group" {
   name       = "mi-db-subnet-group-kp"
@@ -132,11 +117,6 @@ resource "aws_db_instance" "mi-rds-postgres" {
   }
 }
 
-# ==============================================================================
-# 3. APPLICATION LOAD BALANCER (ALB), TARGET GROUP Y LISTENER
-# ==============================================================================
-
-// Crear el ALB publico
 resource "aws_lb" "mi-alb" {
   name               = "mi-alb-terraform-kp"
   internal           = false
@@ -150,7 +130,6 @@ resource "aws_lb" "mi-alb" {
   }
 }
 
-// Crear el Target Group
 resource "aws_lb_target_group" "mi-target-group" {
   name                          = "mi-target-group-terraform-kp"
   port                          = var.puerto_api
@@ -178,7 +157,6 @@ resource "aws_lb_target_group" "mi-target-group" {
   }
 }
 
-// Asociar las 3 instancias EC2 al Target Group
 resource "aws_lb_target_group_attachment" "mi-target-group-attachment" {
   count            = var.cantidad_instancias
   target_group_arn = aws_lb_target_group.mi-target-group.arn
@@ -186,7 +164,6 @@ resource "aws_lb_target_group_attachment" "mi-target-group-attachment" {
   port             = var.puerto_api
 }
 
-// Creacion del Listener HTTP del ALB
 resource "aws_lb_listener" "mi-listener" {
   load_balancer_arn = aws_lb.mi-alb.arn
   port              = 80
@@ -197,10 +174,6 @@ resource "aws_lb_listener" "mi-listener" {
     target_group_arn = aws_lb_target_group.mi-target-group.arn
   }
 }
-
-# ==============================================================================
-# 4. INSTANCIAS EC2 (3 instancias en distintas Zonas de Disponibilidad)
-# ==============================================================================
 
 resource "aws_instance" "instancias_elb" {
   count                       = var.cantidad_instancias
@@ -217,7 +190,6 @@ resource "aws_instance" "instancias_elb" {
     set -euxo pipefail
     exec > >(tee /var/log/productos-api-bootstrap.log | logger -t user-data -s 2>/dev/console) 2>&1
 
-    # 1. Configurar memoria swap de respaldo para compilacion de Quarkus en t3.micro
     if [ ! -f /swapfile ]; then
       dd if=/dev/zero of=/swapfile bs=1M count=1536
       chmod 600 /swapfile
@@ -226,16 +198,13 @@ resource "aws_instance" "instancias_elb" {
       echo '/swapfile none swap sw 0 0' >> /etc/fstab
     fi
 
-    # 2. Instalar Java 21, Maven, Git y cliente PostgreSQL
     dnf install -y java-21-amazon-corretto-devel maven git
     dnf install -y postgresql16 || dnf install -y postgresql15 || dnf install -y postgresql
 
-    # 3. Clonar el codigo fuente de la API RESTful desde GitHub
     mkdir -p /opt/productos-api
     rm -rf /opt/productos-api/repo
     git clone --depth 1 "${var.repo_api_url}" /opt/productos-api/repo
 
-    # 4. Esperar disponibilidad de RDS PostgreSQL y preparar esquema automaticamente
     export PGPASSWORD='${var.db_password}'
     export PGSSLMODE='require'
 
@@ -254,14 +223,12 @@ resource "aws_instance" "instancias_elb" {
 
     unset PGPASSWORD
 
-    # 5. Compilar y empaquetar API RESTful Quarkus
     cd /opt/productos-api/repo
     export JAVA_HOME=/usr/lib/jvm/java-21-amazon-corretto
     export MAVEN_OPTS="-Xmx640m"
     mvn -B clean package -DskipTests -Dquarkus.package.jar.type=uber-jar
     cp target/*-runner.jar /opt/productos-api/productos-api.jar
 
-    # 6. Obtener hostname, IP privada y AZ via IMDSv2 y registrar servicio systemd
     IMDS_TOKEN=$(curl -sS -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 21600")
     EC2_HOSTNAME=$(curl -sS -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" "http://169.254.169.254/latest/meta-data/local-hostname")
     EC2_PRIVATE_IP=$(curl -sS -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" "http://169.254.169.254/latest/meta-data/local-ipv4")
